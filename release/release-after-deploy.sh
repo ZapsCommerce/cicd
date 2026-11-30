@@ -10,6 +10,7 @@
 #       branch there (it always points at what is live), then delete the feat/ fix/ hotfix/
 #       branches fully contained in it. Lists the merged branches and PRs in the run summary and,
 #       with GH_TOKEN set, in a GitHub Release for the tag and a comment on the prod PR.
+#       Safe to re-run: if <deploy-sha> is already tagged, it finishes whatever is still missing.
 #
 # Version (semantic): the latest v* tag + 1. Any feat/ merged since the last release → MINOR;
 # otherwise PATCH. MAJOR bumps are made by hand (push tag v<X+1>.0.0 yourself). Both modes compute
@@ -121,15 +122,24 @@ if [ "$MODE" = pre ]; then
 fi
 
 # ── release: after a healthy deploy ──────────────────────────────────────────────────────
-existing="$(releases_at "$SHA")"
+# A re-run (e.g. after GitHub refused a push half-way) finds the tag already there: it then
+# finishes whatever is left (the release branch, branch deletion, the GitHub Release and the PR
+# comment) instead of stopping, and every step is safe to repeat.
+existing="$(releases_at "$SHA" | head -1)"
 if [ -n "$existing" ]; then
-  say "Release already exists for ${SHA:0:7}: $existing. Nothing to do."
-  run git push -q "$REMOTE" "$SHA:refs/heads/release"
-  exit 0
+  tag="$existing"; rerun=1; bump="already tagged"
+  latest=""
+  while read -r v; do
+    if [ "v$v" != "$tag" ] && git merge-base --is-ancestor "v$v" "$SHA"; then latest="$v"; break; fi
+  done < <(git tag -l 'v*' | sed -nE "s/^v($SEMVER)$/\1/p" | sort -t. -k1,1nr -k2,2nr -k3,3nr)
+  say "### Release $tag"
+  say "- $tag already exists for \`${SHA:0:7}\`: finishing any remaining steps."
+else
+  rerun=""
+  compute_version
+  tag="v$next"
+  say "### Release $tag"
 fi
-compute_version
-tag="v$next"
-say "### Release $tag"
 say "- Commit: \`${SHA:0:7}\`"
 say "- Previous: $(prev_label)"
 say "- Bump: $bump"
@@ -144,8 +154,10 @@ merged="$(grep -oE "(feat|fix|hotfix)/[A-Za-z0-9._-]+" <<<"$subjects" | sort -u 
 prs="$(sed -nE 's/^Merge pull request #([0-9]+) from [^/]+\/(merge\/prod-[^ ]+).*$/#\1 (\2)/p' <<<"$subjects" | xargs || true)"
 say "- Merged branches: ${merged:-none}"
 say "- Prod PRs: ${prs:-none}"
-run git tag "$tag" "$SHA"
-run git push -q "$REMOTE" "refs/tags/$tag"
+if [ -z "$rerun" ]; then
+  run git tag "$tag" "$SHA"
+  run git push -q "$REMOTE" "refs/tags/$tag"
+fi
 # `release` always points at what is live (fast-forward; created on the first run).
 run git push -q "$REMOTE" "$SHA:refs/heads/release"
 say "- Branch \`release\` → \`${SHA:0:7}\`"
@@ -167,7 +179,10 @@ fi
 say "- Kept (not released yet): ${kept[*]:-none}"
 
 # Release notes on GitHub: a Release for the tag and a comment on the prod PR that shipped it.
-if [ -n "${GH_TOKEN:-}" ] && command -v gh >/dev/null; then
+# Both are made together, once: a re-run skips them when the Release already exists.
+if [ -n "${GH_TOKEN:-}" ] && command -v gh >/dev/null && gh release view "$tag" >/dev/null 2>&1; then
+  say "- GitHub Release $tag already exists."
+elif [ -n "${GH_TOKEN:-}" ] && command -v gh >/dev/null; then
   notes="**$tag** — $bump, deployed and health-checked.
 
 | | |
