@@ -200,3 +200,18 @@ def test_release_lists_the_merged_branches_and_prod_pr(repo):
     _, v2 = repo.release_merge("fix/c")
     out = repo.run(v2)
     assert "Merged branches: fix/c" in out.stdout  # only what is new since v1.0.0
+
+def test_rerun_after_a_partial_failure_finishes_the_release(repo):
+    """v1.4.1 (Nov 2026): GitHub refused the `release` push after the tag was pushed. A re-run then
+    stopped at "already exists"; it must move `release` and delete the released branches."""
+    repo.branch_from_prod("fix/a")
+    _, after = repo.release_merge("fix/a")
+    repo.git("tag", "v1.0.0", after)           # the tag made it ...
+    repo.git("push", "-q", "origin", "v1.0.0")  # ... but nothing else did
+    out = repo.run(after)
+    assert out.returncode == 0, out.stderr
+    assert "finishing any remaining steps" in out.stdout
+    assert repo.remote_sha("release") == after
+    assert "fix/a" not in repo.remote_branches()
+    assert "Merged branches: fix/a" in out.stdout
+    assert repo.remote_tags() == {"v1.0.0"}       # no second tag
